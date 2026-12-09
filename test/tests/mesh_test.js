@@ -113,6 +113,61 @@ describe ('Mesh', function() {
         assert.ok (OV.CoordIsEqual3D (mesh.GetVertex (2), new OV.Coord3D (0.0, 1.0, 3.0)));
         assert.ok (OV.CoordIsEqual3D (mesh.GetNormal (0), new OV.Coord3D (-1.0, 0.0, 0.0)));
     });
+
+    it ('Fast Buffer Accessors', function () {
+        let mesh = new OV.Mesh ();
+        mesh.SetName ('fast');
+        mesh.SetFastBuffers ({
+            vertexBuffer : new Float32Array ([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0]),
+            indexBuffer : new Uint32Array ([0, 2, 1, 1, 2, 3]),
+            normalBuffer : new Float32Array ([0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]),
+            vertexColorBuffer : new Float32Array ([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]),
+            textureUVBuffer : new Float32Array ([0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            triangleMaterialBuffer : new Int32Array ([5, 7])
+        });
+
+        assert.strictEqual (mesh.HasFastBuffers (), true);
+        assert.strictEqual (mesh.VertexCount (), 4);
+        assert.strictEqual (mesh.NormalCount (), 4);
+        assert.strictEqual (mesh.VertexColorCount (), 4);
+        assert.strictEqual (mesh.TextureUVCount (), 4);
+        assert.strictEqual (mesh.TriangleCount (), 2);
+        assert.strictEqual (mesh.LineCount (), 0);
+
+        assert.ok (OV.CoordIsEqual3D (mesh.GetVertex (1), new OV.Coord3D (1.0, 0.0, 0.0)));
+        assert.ok (OV.CoordIsEqual3D (mesh.GetNormal (2), new OV.Coord3D (0.0, 0.0, 1.0)));
+        let color = mesh.GetVertexColor (0);
+        assert.strictEqual (color.r, 255);
+        assert.strictEqual (color.g, 0);
+        assert.strictEqual (color.b, 0);
+        assert.ok (OV.CoordIsEqual2D (mesh.GetTextureUV (3), new OV.Coord2D (1.0, 1.0)));
+
+        let triangle = mesh.GetTriangle (1);
+        assert.strictEqual (triangle.v0, 1);
+        assert.strictEqual (triangle.v1, 2);
+        assert.strictEqual (triangle.v2, 3);
+        assert.strictEqual (triangle.HasNormals (), true);
+        assert.strictEqual (triangle.HasVertexColors (), true);
+        assert.strictEqual (triangle.HasTextureUVs (), true);
+        assert.strictEqual (mesh.GetTriangleMaterial (0), 5);
+        assert.strictEqual (mesh.GetTriangleMaterial (1), 7);
+
+        mesh.SetTriangleMaterial (1, 9);
+        assert.strictEqual (mesh.GetTriangleMaterial (1), 9);
+
+        let indices = [];
+        mesh.EnumerateTriangleVertexIndices ((v0, v1, v2) => {
+            indices.push (v0, v1, v2);
+        });
+        assert.deepStrictEqual (indices, [0, 2, 1, 1, 2, 3]);
+
+        let clone = mesh.Clone ();
+        assert.strictEqual (clone.HasFastBuffers (), true);
+        assert.strictEqual (clone.TriangleCount (), 2);
+        assert.strictEqual (clone.GetTriangleMaterial (0), 5);
+        assert.notStrictEqual (clone.indexBuffer, mesh.indexBuffer);
+        assert.ok (OV.CoordIsEqual3D (clone.GetVertex (2), new OV.Coord3D (0.0, 1.0, 0.0)));
+    });
 });
 
 }

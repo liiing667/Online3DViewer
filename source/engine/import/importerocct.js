@@ -1,7 +1,7 @@
 import { Direction } from '../geometry/geometry.js';
 import { Node } from '../model/node.js';
 import { RGBColorFromFloatComponents } from '../model/color.js';
-import { ConvertThreeGeometryToMesh } from '../threejs/threeutils.js';
+import { Mesh } from '../model/mesh.js';
 import { ImporterBase } from './importerbase.js';
 import { ColorToMaterialConverter, CreateOcctWorker } from './importerutils.js';
 import { Unit } from '../model/unit.js';
@@ -119,21 +119,110 @@ export class ImporterOcct extends ImporterBase
             let color = RGBColorFromFloatComponents (occtMesh.color[0], occtMesh.color[1], occtMesh.color[2]);
             materialIndex = colorToMaterial.GetMaterialIndex (color.r, color.g, color.b, null);
         }
-        let mesh = ConvertThreeGeometryToMesh (occtMesh, materialIndex, null);
+        let mesh = this.ConvertOcctMeshToMesh (occtMesh, materialIndex, colorToMaterial);
+        return mesh;
+    }
+
+    ConvertOcctMeshToMesh (occtMesh, baseMaterialIndex, colorToMaterial)
+    {
+        let positionAttribute = occtMesh.attributes.position;
+        let normalAttribute = occtMesh.attributes.normal;
+        let colorAttribute = occtMesh.attributes.color;
+
+        let vertexCount = positionAttribute.array.length / positionAttribute.itemSize;
+        let sourceIndexArray = occtMesh.index ? occtMesh.index.array : null;
+        let triangleCount = sourceIndexArray !== null ? sourceIndexArray.length / 3 : vertexCount / 3;
+
+        // Single allocation per stream; occt already gives flat typed arrays.
+        // Preserve the source precision (Float64 stays Float64) so tessellation
+        // quality is never reduced relative to the original import.
+        let vertexBuffer = this.CreateComponentBuffer (positionAttribute.array, vertexCount, 3);
+        let normalBuffer = normalAttribute ? this.CreateComponentBuffer (normalAttribute.array, vertexCount, 3) : null;
+        let vertexColorBuffer = colorAttribute ? this.CreateComponentBuffer (colorAttribute.array, vertexCount, 3) : null;
+        let indexBuffer = this.CopyIndexBuffer (sourceIndexArray, triangleCount * 3);
+        let materialBuffer = new Int32Array (triangleCount);
+        materialBuffer.fill (baseMaterialIndex !== null ? baseMaterialIndex : -1);
+
+        this.CopyComponentStream (positionAttribute.array, positionAttribute.itemSize, 3, vertexBuffer);
+        if (normalBuffer !== null) {
+            this.CopyComponentStream (normalAttribute.array, normalAttribute.itemSize, 3, normalBuffer);
+        }
+        if (vertexColorBuffer !== null) {
+            this.CopyComponentStream (colorAttribute.array, colorAttribute.itemSize, 3, vertexColorBuffer);
+        }
+
+        // B-rep face colors override the mesh-level material for their
+        // triangle ranges. Every face still exists; only its material slot is
+        // rewritten, exactly like the original per-triangle loop.
+        if (occtMesh.brep_faces) {
+            for (let brepFace of occtMesh.brep_faces) {
+                if (brepFace.color === null) {
+                    continue;
+                }
+                let faceColor = RGBColorFromFloatComponents (brepFace.color[0], brepFace.color[1], brepFace.color[2]);
+                let faceMaterialIndex = colorToMaterial.GetMaterialIndex (faceColor.r, faceColor.g, faceColor.b, null);
+                for (let i = brepFace.first; i <= brepFace.last; i++) {
+                    materialBuffer[i] = faceMaterialIndex;
+                }
+            }
+        }
+
+        let mesh = new Mesh ();
+        mesh.SetFastBuffers ({
+            vertexBuffer : vertexBuffer,
+            indexBuffer : indexBuffer,
+            normalBuffer : normalBuffer,
+            vertexColorBuffer : vertexColorBuffer,
+            textureUVBuffer : null,
+            triangleMaterialBuffer : materialBuffer
+        });
         if (occtMesh.name) {
             mesh.SetName (occtMesh.name);
         }
-        for (let brepFace of occtMesh.brep_faces) {
-            if (brepFace.color === null) {
-                continue;
-            }
-            let faceColor = RGBColorFromFloatComponents (brepFace.color[0], brepFace.color[1], brepFace.color[2]);
-            let faceMaterialIndex = colorToMaterial.GetMaterialIndex (faceColor.r, faceColor.g, faceColor.b, null);
-            for (let i = brepFace.first; i <= brepFace.last; i++) {
-                let triangle = mesh.GetTriangle (i);
-                triangle.SetMaterial (faceMaterialIndex);
+        return mesh;
+    }
+
+    CopyComponentStream (sourceArray, sourceItemSize, targetItemSize, targetBuffer)
+    {
+        if (sourceItemSize === targetItemSize &&
+            ((sourceArray instanceof Float32Array && targetBuffer instanceof Float32Array) ||
+            (sourceArray instanceof Float64Array && targetBuffer instanceof Float64Array))) {
+            targetBuffer.set (sourceArray);
+            return;
+        }
+        let count = Math.min (sourceArray.length / sourceItemSize, targetBuffer.length / targetItemSize);
+        for (let i = 0; i < count; i++) {
+            let sourceOffset = i * sourceItemSize;
+            let targetOffset = i * targetItemSize;
+            let componentCount = Math.min (sourceItemSize, targetItemSize);
+            for (let c = 0; c < componentCount; c++) {
+                targetBuffer[targetOffset + c] = sourceArray[sourceOffset + c];
             }
         }
-        return mesh;
+    }
+
+    CopyIndexBuffer (sourceArray, length)
+    {
+        if (sourceArray === null) {
+            let indexBuffer = new Uint32Array (length);
+            for (let i = 0; i < length; i++) {
+                indexBuffer[i] = i;
+            }
+            return indexBuffer;
+        }
+        if (sourceArray instanceof Uint32Array) {
+            return sourceArray.slice ();
+        }
+        let indexBuffer = new Uint32Array (length);
+        indexBuffer.set (sourceArray);
+        return indexBuffer;
+    }
+
+    CreateComponentBuffer (sourceArray, elementCount, itemSize)
+    {
+        if (sourceArray instanceof Float64Array) {
+            return new Float64Array (elementCount * itemSize);
+        }
+        return new Float32Array (elementCount * itemSize);
     }
 }

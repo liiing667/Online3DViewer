@@ -1,4 +1,4 @@
-import { CrossVector3D, SubCoord3D } from '../geometry/coord3d.js';
+import { Coord3D, CrossVector3D, SubCoord3D } from '../geometry/coord3d.js';
 import { Transformation } from '../geometry/transformation.js';
 
 export function IsEmptyMesh (mesh)
@@ -21,6 +21,11 @@ export function TransformMesh (mesh, transformation)
         return;
     }
 
+    if (mesh.HasFastBuffers ()) {
+        TransformFastMesh (mesh, transformation);
+        return;
+    }
+
     for (let i = 0; i < mesh.VertexCount (); i++) {
         let vertex = mesh.GetVertex (i);
         let transformed = transformation.TransformCoord3D (vertex);
@@ -40,6 +45,35 @@ export function TransformMesh (mesh, transformation)
                 normal.y = transformed.y;
                 normal.z = transformed.z;
             }
+        }
+    }
+}
+
+function TransformFastMesh (mesh, transformation)
+{
+    let vertexBuffer = mesh.vertexBuffer;
+    for (let i = 0; i < vertexBuffer.length; i += 3) {
+        let x = vertexBuffer[i];
+        let y = vertexBuffer[i + 1];
+        let z = vertexBuffer[i + 2];
+        let transformed = transformation.TransformCoord3D (new Coord3D (x, y, z));
+        vertexBuffer[i] = transformed.x;
+        vertexBuffer[i + 1] = transformed.y;
+        vertexBuffer[i + 2] = transformed.z;
+    }
+
+    let normalMatrix = transformation.GetMatrix ().InvertTranspose ();
+    if (normalMatrix !== null && mesh.normalBuffer !== null) {
+        let normalTransformation = new Transformation (normalMatrix);
+        let normalBuffer = mesh.normalBuffer;
+        for (let i = 0; i < normalBuffer.length; i += 3) {
+            let x = normalBuffer[i];
+            let y = normalBuffer[i + 1];
+            let z = normalBuffer[i + 2];
+            let transformed = normalTransformation.TransformCoord3D (new Coord3D (x, y, z));
+            normalBuffer[i] = transformed.x;
+            normalBuffer[i + 1] = transformed.y;
+            normalBuffer[i + 2] = transformed.z;
         }
     }
 }

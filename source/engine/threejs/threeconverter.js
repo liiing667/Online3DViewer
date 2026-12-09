@@ -334,6 +334,10 @@ export function ConvertModelToThreeObject (model, conversionParams, conversionOu
 			return null;
 		}
 
+		if (mesh.HasFastBuffers ()) {
+			return CreateThreeTriangleMeshFast (meshInstance, materialHandler, triangleCount);
+		}
+
 		let triangleIndices = [];
 		for (let i = 0; i < triangleCount; i++) {
 			triangleIndices.push (i);
@@ -417,6 +421,166 @@ export function ConvertModelToThreeObject (model, conversionParams, conversionOu
 		};
 
 		return threeMesh;
+	}
+
+	function CreateThreeTriangleMeshFast (meshInstance, materialHandler, triangleCount)
+	{
+		let mesh = meshInstance.mesh;
+		let threeGeometry = new THREE.BufferGeometry ();
+		let meshMaterialHandler = new ThreeMeshMaterialHandler (threeGeometry, MaterialGeometryType.Face, materialHandler);
+
+		let indexBuffer = mesh.indexBuffer;
+		let materialBuffer = mesh.triangleMaterialBuffer;
+
+		// The original path sorts triangles by material index so that each
+		// material becomes one contiguous render group. Reproduce exactly that
+		// ordering with a linear counting sort (material indices are small
+		// non-negative integers), which keeps the resulting vertex stream and
+		// groups identical to the original implementation without a JS TimSort
+		// over 500k comparator calls.
+		let sortedTriangleOrder = BuildMaterialSortedOrder (materialBuffer, triangleCount);
+
+		// Build render-ready vertex streams in triangle order. The original
+		// geometry stays fully indexed and keeps every triangle/vertex; only
+		// the storage representation changes.
+		let positionOutput = new Float32Array (triangleCount * 9);
+		let normalOutput = new Float32Array (triangleCount * 9);
+		let hasVertexColors = (mesh.vertexColorBuffer !== null);
+		let colorOutput = hasVertexColors ? new Float32Array (triangleCount * 9) : null;
+		let hasUVs = (mesh.textureUVBuffer !== null);
+		let uvOutput = hasUVs ? new Float32Array (triangleCount * 6) : null;
+
+		let vertexBuffer = mesh.vertexBuffer;
+		let normalBuffer = mesh.normalBuffer;
+		let colorBuffer = mesh.vertexColorBuffer;
+		let uvBuffer = mesh.textureUVBuffer;
+		let needFaceNormals = (normalBuffer === null);
+
+		for (let outputTriangleIndex = 0; outputTriangleIndex < triangleCount; outputTriangleIndex++) {
+			let triangleIndex = sortedTriangleOrder[outputTriangleIndex];
+			let sourceOffset = triangleIndex * 3;
+			let i0 = indexBuffer[sourceOffset];
+			let i1 = indexBuffer[sourceOffset + 1];
+			let i2 = indexBuffer[sourceOffset + 2];
+
+			let outputVertexOffset = outputTriangleIndex * 9;
+			CopyVertex3 (vertexBuffer, i0, positionOutput, outputVertexOffset);
+			CopyVertex3 (vertexBuffer, i1, positionOutput, outputVertexOffset + 3);
+			CopyVertex3 (vertexBuffer, i2, positionOutput, outputVertexOffset + 6);
+
+			if (!needFaceNormals) {
+				CopyVertex3 (normalBuffer, i0, normalOutput, outputVertexOffset);
+				CopyVertex3 (normalBuffer, i1, normalOutput, outputVertexOffset + 3);
+				CopyVertex3 (normalBuffer, i2, normalOutput, outputVertexOffset + 6);
+			} else {
+				// Match FinalizeTriangle: triangles without normals get a flat
+				// normal computed from their vertices.
+				let ax = positionOutput[outputVertexOffset];
+				let ay = positionOutput[outputVertexOffset + 1];
+				let az = positionOutput[outputVertexOffset + 2];
+				let bx = positionOutput[outputVertexOffset + 3];
+				let by = positionOutput[outputVertexOffset + 4];
+				let bz = positionOutput[outputVertexOffset + 5];
+				let cx = positionOutput[outputVertexOffset + 6];
+				let cy = positionOutput[outputVertexOffset + 7];
+				let cz = positionOutput[outputVertexOffset + 8];
+				let ux = bx - ax;
+				let uy = by - ay;
+				let uz = bz - az;
+				let vx = cx - ax;
+				let vy = cy - ay;
+				let vz = cz - az;
+				let nx = uy * vz - uz * vy;
+				let ny = uz * vx - ux * vz;
+				let nz = ux * vy - uy * vx;
+				let nl = Math.sqrt (nx * nx + ny * ny + nz * nz) || 1.0;
+				nx /= nl;
+				ny /= nl;
+				nz /= nl;
+				for (let k = 0; k < 3; k++) {
+					normalOutput[outputVertexOffset + k * 3] = nx;
+					normalOutput[outputVertexOffset + k * 3 + 1] = ny;
+					normalOutput[outputVertexOffset + k * 3 + 2] = nz;
+				}
+			}
+
+			if (hasVertexColors) {
+				CopyVertex3 (colorBuffer, i0, colorOutput, outputVertexOffset);
+				CopyVertex3 (colorBuffer, i1, colorOutput, outputVertexOffset + 3);
+				CopyVertex3 (colorBuffer, i2, colorOutput, outputVertexOffset + 6);
+			}
+
+			if (hasUVs) {
+				let uvOffset = outputTriangleIndex * 6;
+				CopyVertex2 (uvBuffer, i0, uvOutput, uvOffset);
+				CopyVertex2 (uvBuffer, i1, uvOutput, uvOffset + 2);
+				CopyVertex2 (uvBuffer, i2, uvOutput, uvOffset + 4);
+			}
+
+			meshMaterialHandler.ProcessItem (outputTriangleIndex, materialBuffer[triangleIndex]);
+		}
+		meshMaterialHandler.Finalize (triangleCount);
+
+		threeGeometry.setAttribute ('position', new THREE.BufferAttribute (positionOutput, 3));
+		threeGeometry.setAttribute ('normal', new THREE.BufferAttribute (normalOutput, 3));
+		if (hasVertexColors) {
+			threeGeometry.setAttribute ('color', new THREE.BufferAttribute (colorOutput, 3));
+		}
+		if (hasUVs) {
+			threeGeometry.setAttribute ('uv', new THREE.BufferAttribute (uvOutput, 2));
+		}
+
+		let threeMesh = new THREE.Mesh (threeGeometry, meshMaterialHandler.meshThreeMaterials);
+		threeMesh.name = mesh.GetName ();
+		threeMesh.userData = {
+			originalMeshInstance : meshInstance,
+			originalMaterials : meshMaterialHandler.meshOriginalMaterials,
+			threeMaterials : null
+		};
+		return threeMesh;
+	}
+
+	function BuildMaterialSortedOrder (materialBuffer, triangleCount)
+	{
+		let maxMaterialIndex = 0;
+		for (let i = 0; i < triangleCount; i++) {
+			if (materialBuffer[i] > maxMaterialIndex) {
+				maxMaterialIndex = materialBuffer[i];
+			}
+		}
+
+		let counts = new Uint32Array (maxMaterialIndex + 1);
+		for (let i = 0; i < triangleCount; i++) {
+			counts[materialBuffer[i]] += 1;
+		}
+
+		let offsets = new Uint32Array (maxMaterialIndex + 1);
+		for (let i = 1; i <= maxMaterialIndex; i++) {
+			offsets[i] = offsets[i - 1] + counts[i - 1];
+		}
+
+		let order = new Uint32Array (triangleCount);
+		for (let i = 0; i < triangleCount; i++) {
+			let materialIndex = materialBuffer[i];
+			order[offsets[materialIndex]] = i;
+			offsets[materialIndex] += 1;
+		}
+		return order;
+	}
+
+	function CopyVertex3 (source, sourceIndex, target, targetOffset)
+	{
+		let sourceOffset = sourceIndex * 3;
+		target[targetOffset] = source[sourceOffset];
+		target[targetOffset + 1] = source[sourceOffset + 1];
+		target[targetOffset + 2] = source[sourceOffset + 2];
+	}
+
+	function CopyVertex2 (source, sourceIndex, target, targetOffset)
+	{
+		let sourceOffset = sourceIndex * 2;
+		target[targetOffset] = source[sourceOffset];
+		target[targetOffset + 1] = source[sourceOffset + 1];
 	}
 
 	function CreateThreeLineMesh (meshInstance, materialHandler)

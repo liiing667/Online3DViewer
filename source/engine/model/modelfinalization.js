@@ -36,6 +36,17 @@ class ModelFinalizer
         let materialHasVertexColors = new Map ();
         for (let meshIndex = 0; meshIndex < model.MeshCount (); meshIndex++) {
             let mesh = model.GetMesh (meshIndex);
+            if (mesh.HasFastBuffers ()) {
+                if (mesh.vertexColorBuffer === null) {
+                    continue;
+                }
+                let triangleCount = mesh.TriangleCount ();
+                for (let triangleIndex = 0; triangleIndex < triangleCount; triangleIndex++) {
+                    let materialIndex = mesh.GetTriangleMaterial (triangleIndex);
+                    materialHasVertexColors.set (materialIndex, true);
+                }
+                continue;
+            }
             for (let triangleIndex = 0; triangleIndex < mesh.TriangleCount (); triangleIndex++) {
                 let triangle = mesh.GetTriangle (triangleIndex);
                 let hasVertexColors = triangle.HasVertexColors ();
@@ -68,6 +79,11 @@ class ModelFinalizer
 
     FinalizeMesh (model, mesh)
     {
+        if (mesh.HasFastBuffers ()) {
+            this.FinalizeFastMesh (model, mesh);
+            return;
+        }
+
         function CalculateCurveNormals (mesh)
         {
             function AddAverageNormal (mesh, triangle, vertexIndex, triangleNormals, vertexToTriangles)
@@ -157,6 +173,76 @@ class ModelFinalizer
         if (meshStatus.calculateCurveNormals) {
             CalculateCurveNormals (mesh);
         }
+    }
+
+    FinalizeFastMesh (model, mesh)
+    {
+        // Fast-buffer meshes usually come from importers (occt-import-js) that
+        // already tessellated the B-rep with per-vertex normals. When normals
+        // are missing, generate flat per-vertex normals from the triangle
+        // vertices, matching the original FinalizeTriangle behavior. Material
+        // assignment is then done per-triangle on the flat material buffer.
+        let triangleCount = mesh.TriangleCount ();
+        if (triangleCount === 0) {
+            return;
+        }
+
+        if (mesh.normalBuffer === null) {
+            this.GenerateFastFlatNormals (mesh, triangleCount);
+        }
+
+        if (mesh.triangleMaterialBuffer === null) {
+            mesh.triangleMaterialBuffer = new Int32Array (triangleCount);
+            mesh.triangleMaterialBuffer.fill (-1);
+        }
+
+        let materialBuffer = mesh.triangleMaterialBuffer;
+        let defaultMaterialIndex = null;
+        for (let i = 0; i < triangleCount; i++) {
+            if (materialBuffer[i] === null || materialBuffer[i] < 0) {
+                if (defaultMaterialIndex === null) {
+                    defaultMaterialIndex = this.GetDefaultMaterialIndex (model, MaterialSource.DefaultFace);
+                }
+                materialBuffer[i] = defaultMaterialIndex;
+            }
+        }
+    }
+
+    GenerateFastFlatNormals (mesh, triangleCount)
+    {
+        let vertexBuffer = mesh.vertexBuffer;
+        let normalBuffer = new Float32Array (vertexBuffer.length);
+        let indexBuffer = mesh.indexBuffer;
+        for (let triangleIndex = 0; triangleIndex < triangleCount; triangleIndex++) {
+            let offset = triangleIndex * 3;
+            let i0 = indexBuffer[offset] * 3;
+            let i1 = indexBuffer[offset + 1] * 3;
+            let i2 = indexBuffer[offset + 2] * 3;
+
+            let ux = vertexBuffer[i1] - vertexBuffer[i0];
+            let uy = vertexBuffer[i1 + 1] - vertexBuffer[i0 + 1];
+            let uz = vertexBuffer[i1 + 2] - vertexBuffer[i0 + 2];
+            let vx = vertexBuffer[i2] - vertexBuffer[i0];
+            let vy = vertexBuffer[i2 + 1] - vertexBuffer[i0 + 1];
+            let vz = vertexBuffer[i2 + 2] - vertexBuffer[i0 + 2];
+            let nx = uy * vz - uz * vy;
+            let ny = uz * vx - ux * vz;
+            let nz = ux * vy - uy * vx;
+            let length = Math.sqrt (nx * nx + ny * ny + nz * nz);
+            if (length > 0.0) {
+                nx /= length;
+                ny /= length;
+                nz /= length;
+            }
+
+            for (let corner = 0; corner < 3; corner++) {
+                let vertexIndex = indexBuffer[offset + corner] * 3;
+                normalBuffer[vertexIndex] = nx;
+                normalBuffer[vertexIndex + 1] = ny;
+                normalBuffer[vertexIndex + 2] = nz;
+            }
+        }
+        mesh.normalBuffer = normalBuffer;
     }
 
     FinalizeTriangle (mesh, triangle, meshStatus)
