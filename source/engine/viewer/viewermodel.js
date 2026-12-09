@@ -313,6 +313,7 @@ export class ViewerMainModel
         mousePos.y = -(mouseCoords.y / height) * 2 + 1;
 
         let raycaster = new THREE.Raycaster ();
+        raycaster.layers.enableAll ();
         raycaster.setFromCamera (mousePos, camera);
         raycaster.params.Line.threshold = 10.0;
 

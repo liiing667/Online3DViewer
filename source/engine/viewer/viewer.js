@@ -6,6 +6,7 @@ import { Camera, NavigationMode, ProjectionMode } from './camera.js';
 import { GetDomElementInnerDimensions } from './domutils.js';
 import { Navigation } from './navigation.js';
 import { ShadingModel } from './shadingmodel.js';
+import { TransparencyRenderer, TransparentLayer } from './transparencyrenderer.js';
 import { ViewerModel, ViewerMainModel } from './viewermodel.js';
 
 import * as THREE from 'three';
@@ -172,6 +173,8 @@ export class Viewer
         this.shadingModel = null;
         this.navigation = null;
         this.upVector = null;
+        this.transparencyRenderer = null;
+        this.hasTransparentMeshes = false;
         this.settings = {
             animationSteps : 40
         };
@@ -202,6 +205,13 @@ export class Viewer
 
         this.InitNavigation ();
         this.InitShading ();
+
+        this.transparencyRenderer = new TransparencyRenderer (this.renderer);
+        this.scene.traverse ((obj) => {
+            if (obj.isLight) {
+                obj.layers.enable (TransparentLayer);
+            }
+        });
 
         this.Render ();
     }
@@ -415,7 +425,11 @@ export class Viewer
         }
 
         this.shadingModel.UpdateByCamera (navigationCamera);
-        this.renderer.render (this.scene, this.camera);
+        if (this.hasTransparentMeshes) {
+            this.transparencyRenderer.Render (this.scene, this.camera);
+        } else {
+            this.renderer.render (this.scene, this.camera);
+        }
     }
 
     SetMainObject (object)
@@ -424,7 +438,31 @@ export class Viewer
         this.mainModel.SetMainObject (object);
         this.shadingModel.SetShadingType (shadingType);
 
+        this.UpdateTransparency ();
         this.Render ();
+    }
+
+    UpdateTransparency ()
+    {
+        this.hasTransparentMeshes = false;
+        this.mainModel.EnumerateMeshes ((mesh) => {
+            let isTransparent = false;
+            for (const material of mesh.material) {
+                if (material.transparent) {
+                    isTransparent = true;
+                    break;
+                }
+            }
+            if (isTransparent) {
+                mesh.layers.set (TransparentLayer);
+                for (const material of mesh.material) {
+                    this.transparencyRenderer.PatchMaterial (material);
+                }
+                this.hasTransparentMeshes = true;
+            } else {
+                mesh.layers.set (0);
+            }
+        });
     }
 
     AddExtraObject (object)
@@ -437,6 +475,7 @@ export class Viewer
     {
         this.mainModel.Clear ();
         this.extraModel.Clear ();
+        this.hasTransparentMeshes = false;
         this.Render ();
     }
 
@@ -480,6 +519,16 @@ export class Viewer
                 }
             }
         });
+
+        if (this.hasTransparentMeshes) {
+            this.mainModel.EnumerateMeshes ((mesh) => {
+                if ((mesh.layers.mask & (1 << TransparentLayer)) !== 0) {
+                    for (const material of mesh.material) {
+                        this.transparencyRenderer.PatchMaterial (material);
+                    }
+                }
+            });
+        }
 
         this.Render ();
     }
@@ -596,6 +645,7 @@ export class Viewer
     Destroy ()
     {
         this.Clear ();
+        this.transparencyRenderer.Dispose ();
         this.renderer.dispose ();
     }
 }
